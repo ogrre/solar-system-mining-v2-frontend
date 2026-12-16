@@ -1,0 +1,36 @@
+import { Meta } from '@storybook/addon-docs/blocks'
+
+<Meta title="Fondations/Direction visuelle" />
+
+# Direction visuelle
+
+Solar System Mining est un poste de gestion spatial : dense, précis et calme. La référence combine des tableaux d’exploitation inspirés d’EVE Online et une progression de gestion incrémentale. Les interfaces doivent privilégier l’information et les actions claires plutôt que les illustrations décoratives.
+
+## Couleurs
+
+| Jeton CSS | Usage |
+| --- | --- |
+| `--bg` | Fond général, bleu ardoise presque noir |
+| `--surface` | Panneaux et surfaces de travail |
+| `--line` / `--line-soft` | Séparation des groupes d’information |
+| `--accent` | Action active, progression, valeur mise en évidence |
+| `--blue` | Information secondaire et état neutre |
+| `--warning` | Attention et état à surveiller |
+
+## Typographie et densité
+
+Les textes d’interface restent compacts. Les libellés, identifiants, mesures et valeurs utilisent une police monospace ; les titres et descriptions utilisent une police sans empattement. La densité doit rester lisible sur ordinateur et se réorganiser sur mobile.
+
+## Principes de composant
+
+- Une action primaire clairement identifiable par zone.
+- Les états incluent toujours un libellé, pas uniquement une couleur ou une icône.
+- Les champs affichent explicitement leur libellé, leur erreur et leur aide.
+- Les nombres et unités restent séparés pour permettre leur localisation ultérieure.
+- Les données de démonstration sont signalées ; les pages métier attendent leurs contrats d’API avant de présenter des valeurs comme réelles.
+
+Les stories sont des états de référence pour concevoir les futurs écrans et e-mails transactionnels. Elles ne remplacent pas la documentation des règles de jeu.
+
+## Illustrations à venir
+
+Les icônes de recherche et illustrations de fusées ou bâtiments auront chacune une clé de contenu stable, indépendante du nom affiché. Les composants de catalogue acceptent déjà une URL d’image avec texte alternatif. Une convention de dossiers (`technologies/`, `vehicles/`, `buildings/`) pourra être figée quand le format des illustrations sera connu.
