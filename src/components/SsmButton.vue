@@ -4,16 +4,18 @@ withDefaults(defineProps<{
   variant?: 'primary' | 'secondary' | 'quiet'
   size?: 'small' | 'medium'
   disabled?: boolean
+  type?: 'button' | 'submit'
 }>(), {
   label: '',
   variant: 'secondary',
   size: 'medium',
   disabled: false,
+  type: 'button',
 })
 </script>
 
 <template>
-  <button class="ssm-button" :class="[`is-${variant}`, `is-${size}`]" :disabled="disabled" type="button">
+  <button class="ssm-button" :class="[`is-${variant}`, `is-${size}`]" :disabled="disabled" :type="type">
     <slot>{{ label }}</slot>
   </button>
 </template>

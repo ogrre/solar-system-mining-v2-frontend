@@ -1,112 +1,279 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { getBackendVersion } from './lib/api'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ApiError, getBackendVersion, getGame, getSession, login, logout, registerAccount, resendVerification, startGame, type ApiCompany, type ApiGame, type ApiUser } from './lib/api'
 import ConnectionStatus from './components/ConnectionStatus.vue'
-import MetricCard from './components/MetricCard.vue'
 import SsmButton from './components/SsmButton.vue'
+import TextField from './components/TextField.vue'
 import './App.css'
 
-const navigation = [
-  { label: 'Vue générale', marker: '01' },
-  { label: 'Missions', marker: '02', count: '03' },
-  { label: 'Contrats', marker: '03' },
-  { label: 'Recherche', marker: '04', count: '02' },
-  { label: 'Industrie', marker: '05' },
-  { label: 'Journal', marker: '06' },
-]
-const contracts = [
-  { client: 'Consortium lunaire', task: 'Cartographie polaire', destination: 'Lune · orbite basse', reward: '420 000 cr', due: '12 j' },
-  { client: 'Réseau de relais', task: 'Déploiement de balise', destination: 'Terre · orbite moyenne', reward: '185 000 cr', due: '18 j' },
-  { client: 'Institut Kepler', task: 'Retour de données spectrales', destination: 'Lune · région sud', reward: '96 000 cr', due: '24 j' },
-]
-const events = [
-  { time: '09:42', kind: 'success', text: 'Sonde Aster-01 — injection orbitale confirmée' },
-  { time: '08:16', kind: 'neutral', text: 'Contrat accepté — cartographie polaire' },
-  { time: 'Hier', kind: 'warning', text: 'Maintenance prévue — relais terrestre' },
-]
+type AuthMode = 'register' | 'login'
 type ApiState = 'checking' | 'online' | 'offline'
+
+const authMode = ref<AuthMode>('register')
 const apiState = ref<ApiState>('checking')
 const apiVersion = ref('')
-const activePage = ref('Vue générale')
-const isOverview = computed(() => activePage.value === 'Vue générale')
-let controller: AbortController | undefined
+const loading = ref(true)
+const busy = ref(false)
+const sessionError = ref('')
+const notice = ref('')
+const session = ref<{ user: ApiUser; company: ApiCompany | null } | null>(null)
+const game = ref<ApiGame | null>(null)
 
-async function refreshApi() {
-  controller?.abort()
-  controller = new AbortController()
-  apiState.value = 'checking'
-  try {
-    const data = await getBackendVersion(controller.signal)
-    apiVersion.value = data.laravel ?? data.version ?? ''
-    apiState.value = 'online'
-  } catch {
-    if (!controller.signal.aborted) apiState.value = 'offline'
+const registration = reactive({ name: '', email: '', company_name: '', password: '', password_confirmation: '' })
+const credentials = reactive({ email: '', password: '' })
+
+const stage = computed(() => {
+  if (loading.value) return 'loading'
+  if (!session.value) return 'guest'
+  if (!session.value.user.email_verified) return 'verification'
+  if (!game.value) return 'ready'
+  return 'game'
+})
+
+const companyInitials = computed(() => {
+  const name = session.value?.company?.name ?? 'SSM'
+  return name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+})
+
+function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    const firstFieldError = Object.values(error.errors ?? {}).flat()[0]
+    return firstFieldError ?? error.message
+  }
+  return error instanceof Error ? error.message : 'Une erreur inattendue est survenue.'
+}
+
+async function refreshSession() {
+  const result = await getSession()
+  if (!result.authenticated || !result.user) {
+    session.value = null
+    game.value = null
+    return
+  }
+
+  session.value = { user: result.user, company: result.company ?? null }
+  if (result.user.email_verified) {
+    const gameResult = await getGame()
+    session.value.company = gameResult.company ?? result.company ?? null
+    game.value = gameResult.game
+  } else {
+    game.value = null
   }
 }
 
-onMounted(refreshApi)
-onUnmounted(() => controller?.abort())
+async function refreshApi() {
+  apiState.value = 'checking'
+  try {
+    const version = await getBackendVersion()
+    apiVersion.value = version.laravel ?? version.version ?? ''
+    apiState.value = 'online'
+  } catch {
+    apiState.value = 'offline'
+  }
+}
+
+async function submitRegistration() {
+  busy.value = true
+  sessionError.value = ''
+  notice.value = ''
+  try {
+    await registerAccount(registration)
+    await refreshSession()
+    notice.value = 'Compte créé. Un lien de confirmation a été envoyé à votre adresse.'
+  } catch (error) {
+    sessionError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function submitLogin() {
+  busy.value = true
+  sessionError.value = ''
+  notice.value = ''
+  try {
+    await login(credentials)
+    await refreshSession()
+  } catch (error) {
+    sessionError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function sendVerificationAgain() {
+  busy.value = true
+  sessionError.value = ''
+  notice.value = ''
+  try {
+    await resendVerification()
+    notice.value = 'Un nouveau lien de confirmation a été envoyé.'
+  } catch (error) {
+    sessionError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function beginGame() {
+  busy.value = true
+  sessionError.value = ''
+  try {
+    const result = await startGame()
+    game.value = result.game
+    notice.value = ''
+  } catch (error) {
+    sessionError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function signOut() {
+  busy.value = true
+  sessionError.value = ''
+  try {
+    await logout()
+    session.value = null
+    game.value = null
+    notice.value = ''
+  } catch (error) {
+    sessionError.value = errorMessage(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(async () => {
+  if (new URLSearchParams(window.location.search).has('email_verified')) {
+    notice.value = 'Adresse confirmée. Votre entreprise peut maintenant démarrer sa première partie.'
+  }
+  try {
+    await refreshSession()
+    apiState.value = 'online'
+  } catch {
+    apiState.value = 'offline'
+  } finally {
+    loading.value = false
+  }
+  await refreshApi()
+})
 </script>
 
 <template>
-  <div class="app-shell">
-    <aside class="sidebar">
-      <a class="brand" href="#overview" aria-label="Solar System Mining, accueil">
+  <div v-if="stage !== 'game'" class="entry-shell">
+    <header class="entry-topbar">
+      <a class="brand" href="/" aria-label="Solar System Mining">
+        <span class="brand-mark" aria-hidden="true"><i /><i /><i /></span>
+        <span class="brand-name">SOLAR SYSTEM<span>MINING</span></span>
+      </a>
+      <ConnectionStatus :state="apiState" :version="apiVersion" />
+    </header>
+
+    <main class="entry-main">
+      <section class="entry-intro">
+        <div class="eyebrow"><span class="eyebrow-line" /> SIMULATION ÉCONOMIQUE · ALPHA 0.1</div>
+        <h1>Construisez une entreprise<br>au-delà de la Terre.</h1>
+        <p>Développez une activité spatiale, choisissez vos missions et faites grandir vos capacités à partir de données et de technologies réelles.</p>
+        <div class="intro-rule"><span /> SYSTÈME SOLAIRE · OPÉRATIONS EN ATTENTE</div>
+      </section>
+
+      <section v-if="stage === 'loading'" class="entry-card" aria-live="polite">
+        <div class="panel-kicker">INITIALISATION</div><h2>Connexion au centre de commande</h2><p class="muted-copy">Récupération de l’état du compte et de la partie.</p>
+      </section>
+
+      <section v-else-if="stage === 'guest'" class="entry-card">
+        <div class="panel-heading entry-card-heading">
+          <div><div class="panel-kicker">{{ authMode === 'register' ? 'NOUVELLE ENTREPRISE' : 'ACCÈS AU CENTRE' }}</div><h2>{{ authMode === 'register' ? 'Créer un compte' : 'Se connecter' }}</h2></div>
+          <span class="step-marker">{{ authMode === 'register' ? '01 / 03' : 'ACCÈS' }}</span>
+        </div>
+
+        <div v-if="notice" class="notice-banner" role="status">{{ notice }}</div>
+        <div v-if="sessionError" class="error-banner" role="alert">{{ sessionError }}</div>
+        <div v-if="apiState === 'offline'" class="error-banner" role="status">Le backend ne répond pas. Vous pouvez remplir le formulaire, mais l’envoi sera impossible tant que l’API est hors ligne.</div>
+
+        <form v-if="authMode === 'register'" class="entry-form" @submit.prevent="submitRegistration">
+          <TextField id="register-name" v-model="registration.name" label="Nom du dirigeant" autocomplete="name" placeholder="Votre nom" />
+          <TextField id="register-email" v-model="registration.email" label="Adresse e-mail" type="email" autocomplete="email" placeholder="vous@exemple.fr" />
+          <TextField id="register-company" v-model="registration.company_name" label="Nom de l’entreprise" autocomplete="organization" placeholder="Ex. Asteria Industries" />
+          <div class="form-pair">
+            <TextField id="register-password" v-model="registration.password" label="Mot de passe" type="password" autocomplete="new-password" hint="8 caractères minimum" />
+            <TextField id="register-password-confirmation" v-model="registration.password_confirmation" label="Confirmer le mot de passe" type="password" autocomplete="new-password" />
+          </div>
+          <SsmButton class="form-submit" variant="primary" type="submit" :disabled="busy || apiState === 'offline'">{{ busy ? 'CRÉATION EN COURS…' : 'CRÉER MON COMPTE' }} <span aria-hidden="true">→</span></SsmButton>
+          <p class="form-legal">Un e-mail de confirmation sera envoyé avant de pouvoir démarrer une partie.</p>
+        </form>
+
+        <form v-else class="entry-form" @submit.prevent="submitLogin">
+          <TextField id="login-email" v-model="credentials.email" label="Adresse e-mail" type="email" autocomplete="email" placeholder="vous@exemple.fr" />
+          <TextField id="login-password" v-model="credentials.password" label="Mot de passe" type="password" autocomplete="current-password" />
+          <SsmButton class="form-submit" variant="primary" type="submit" :disabled="busy || apiState === 'offline'">{{ busy ? 'CONNEXION…' : 'SE CONNECTER' }} <span aria-hidden="true">→</span></SsmButton>
+        </form>
+
+        <div class="auth-switch"><span>{{ authMode === 'register' ? 'Déjà une entreprise ?' : 'Pas encore de compte ?' }}</span><button type="button" @click="authMode = authMode === 'register' ? 'login' : 'register'; sessionError = ''; notice = ''">{{ authMode === 'register' ? 'Se connecter' : 'Créer un compte' }}</button></div>
+      </section>
+
+      <section v-else-if="stage === 'verification'" class="entry-card stage-card">
+        <div class="panel-kicker">VÉRIFICATION DE COMPTE · 02 / 03</div>
+        <div class="stage-icon" aria-hidden="true">✉</div>
+        <h2>Confirmez votre adresse e-mail</h2>
+        <p class="muted-copy">Un lien de confirmation a été envoyé à <strong>{{ session?.user.email }}</strong>. Il faudra confirmer cette adresse pour lancer votre partie.</p>
+        <div v-if="notice" class="notice-banner" role="status">{{ notice }}</div>
+        <div v-if="sessionError" class="error-banner" role="alert">{{ sessionError }}</div>
+        <SsmButton variant="primary" :disabled="busy" @click="sendVerificationAgain">{{ busy ? 'ENVOI…' : 'RENVOYER LE LIEN' }}</SsmButton>
+        <button class="quiet-action" type="button" :disabled="busy" @click="signOut">Se déconnecter</button>
+      </section>
+
+      <section v-else-if="stage === 'ready'" class="entry-card stage-card">
+        <div class="panel-kicker">ENTREPRISE VALIDÉE · 03 / 03</div>
+        <div class="stage-icon company-stage-icon">{{ companyInitials }}</div>
+        <h2>{{ session?.company?.name }}</h2>
+        <p class="muted-copy">Votre entreprise est prête. Lancez une partie pour initialiser votre campagne dans le système solaire.</p>
+        <div v-if="sessionError" class="error-banner" role="alert">{{ sessionError }}</div>
+        <SsmButton variant="primary" :disabled="busy" @click="beginGame">{{ busy ? 'INITIALISATION…' : 'LANCER MA PREMIÈRE PARTIE' }} <span aria-hidden="true">→</span></SsmButton>
+        <button class="quiet-action" type="button" :disabled="busy" @click="signOut">Se déconnecter</button>
+      </section>
+    </main>
+
+    <footer class="entry-footer"><span>SSM · ALPHA LOCALE</span><span>Les données de partie sont enregistrées par le backend.</span></footer>
+  </div>
+
+  <div v-else class="game-shell">
+    <aside class="game-sidebar">
+      <a class="brand" href="/" aria-label="Solar System Mining">
         <span class="brand-mark" aria-hidden="true"><i /><i /><i /></span>
         <span class="brand-name">SOLAR SYSTEM<span>MINING</span></span>
       </a>
       <div class="sidebar-caption">CENTRE DE COMMANDE</div>
-      <nav class="main-nav" aria-label="Navigation principale">
-        <button v-for="item in navigation" :key="item.label" class="nav-item" :class="{ 'is-active': activePage === item.label }" type="button" @click="activePage = item.label">
-          <span class="nav-marker">{{ item.marker }}</span><span>{{ item.label }}</span><span v-if="item.count" class="nav-count">{{ item.count }}</span>
-        </button>
+      <nav class="game-nav" aria-label="Navigation principale">
+        <span class="nav-item is-active"><span class="nav-marker">01</span> Vue générale</span>
+        <span class="nav-item is-disabled"><span class="nav-marker">02</span> Missions <small>À VENIR</small></span>
+        <span class="nav-item is-disabled"><span class="nav-marker">03</span> Contrats <small>À VENIR</small></span>
+        <span class="nav-item is-disabled"><span class="nav-marker">04</span> Recherche <small>À VENIR</small></span>
       </nav>
       <div class="sidebar-spacer" />
-      <div class="company-card"><div class="company-emblem">SM</div><div class="company-copy"><strong>Nouvelle société</strong><span>Profil de départ à définir</span></div><span class="company-menu" aria-hidden="true">···</span></div>
+      <div class="company-card"><div class="company-emblem">{{ companyInitials }}</div><div class="company-copy"><strong>{{ session?.company?.name }}</strong><span>Entreprise enregistrée</span></div></div>
       <div class="sidebar-foot">ALPHA LOCALE <span>0.1</span></div>
     </aside>
 
-    <main class="main-area">
-      <header class="topbar">
-        <div class="breadcrumb"><span>OPÉRATIONS</span><b>/</b>{{ activePage.toUpperCase() }}</div>
-        <div class="topbar-right">
-          <button class="connection-control" type="button" aria-label="Vérifier la connexion à l’API" @click="refreshApi"><ConnectionStatus :state="apiState" :version="apiVersion" /></button>
-          <span class="topbar-divider" /><span class="cycle-label">CYCLE <strong>001</strong></span><button class="avatar" type="button" aria-label="Profil de la société">SM</button>
-        </div>
+    <main class="game-main">
+      <header class="game-topbar">
+        <div class="breadcrumb"><span>OPÉRATIONS</span><b>/</b> VUE GÉNÉRALE</div>
+        <div class="topbar-right"><ConnectionStatus :state="apiState" :version="apiVersion" /><span class="topbar-divider" /><span class="account-email">{{ session?.user.email }}</span><button class="signout-button" type="button" :disabled="busy" @click="signOut">SORTIR</button></div>
       </header>
-
-      <div class="page-content">
-        <section class="page-heading">
-          <div><div class="eyebrow"><span class="eyebrow-line" /> TABLEAU DE BORD <span class="demo-tag">DONNÉES FICTIVES</span></div><h1>{{ activePage }}</h1><p class="page-subtitle">Vue synthétique de votre activité et des opérations en cours.</p></div>
-          <button class="text-button" type="button" @click="refreshApi"><span aria-hidden="true">↻</span> Actualisé à l’instant</button>
+      <div class="game-content">
+        <section class="game-heading"><div><div class="eyebrow"><span class="eyebrow-line" /> CAMPAGNE INITIALISÉE</div><h1>{{ session?.company?.name }}</h1><p class="page-subtitle">Votre entreprise est active dans le système solaire.</p></div><div class="active-chip"><i /> PARTIE ACTIVE</div></section>
+        <div v-if="sessionError" class="error-banner" role="alert">{{ sessionError }}</div>
+        <section class="launch-panel">
+          <div class="launch-orbit" aria-hidden="true"><span class="orbit orbit-one" /><span class="orbit orbit-two" /><span class="orbit-core" /><i class="orbit-point point-one" /><i class="orbit-point point-two" /></div>
+          <div class="launch-copy"><div class="panel-kicker">CAMPAGNE #{{ game?.id }}</div><h2>Bienvenue dans votre centre de commande.</h2><p>Votre partie est enregistrée. Les premières missions, contrats et décisions économiques seront ajoutés dans la prochaine étape de l’alpha.</p><div class="launch-meta"><span>ÉTAT DU SERVEUR</span><strong>{{ game?.status === 'active' ? 'OPÉRATIONNEL' : game?.status }}</strong></div></div>
         </section>
-
-        <template v-if="isOverview">
-          <section class="metric-grid" aria-label="Indicateurs de la société">
-            <MetricCard label="TRÉSORERIE" value="2 480 000" unit="CR" detail="+ 185 000 cr" note="ce cycle" icon="¤" tone="positive" />
-            <MetricCard label="MISSIONS ACTIVES" value="03" unit="/ 05" detail="2 en transit" note="1 en préparation" icon="⌁" />
-            <MetricCard label="RÉPUTATION" value="12.8" unit="PTS" detail="Opérateur émergent" note="↗" icon="◇" />
-            <MetricCard label="RECHERCHE" value="02" unit="PROJETS" detail="Prochain résultat" note="dans 4 j" icon="⌬" tone="accent" />
-          </section>
-
-          <section class="content-grid">
-            <article class="panel contracts-panel">
-              <div class="panel-heading"><div><div class="panel-kicker">MARCHÉ</div><h2>Contrats disponibles</h2></div><button class="panel-link" type="button" @click="activePage = 'Contrats'">TOUS LES CONTRATS <span>→</span></button></div>
-              <div class="table-wrap"><table><thead><tr><th>CLIENT / MISSION</th><th>DESTINATION</th><th>RÉCOMPENSE</th><th>DÉLAI</th><th /></tr></thead><tbody>
-                <tr v-for="(contract, index) in contracts" :key="contract.task"><td><span class="contract-client">{{ contract.client }}</span><span class="contract-task">{{ contract.task }}</span></td><td class="muted-cell">{{ contract.destination }}</td><td class="reward-cell">{{ contract.reward }}</td><td class="muted-cell">{{ contract.due }}</td><td><button class="row-action" type="button">{{ index === 0 ? 'ÉTUDIER' : 'OUVRIR' }}</button></td></tr>
-              </tbody></table></div><div class="panel-footnote"><span class="footnote-dot" /> Offre limitée · renouvellement dans 2 cycles</div>
-            </article>
-            <article class="panel mission-panel">
-              <div class="panel-heading"><div><div class="panel-kicker">SUIVI DE VOL</div><h2>Mission prioritaire</h2></div><span class="live-label"><i /> EN COURS</span></div>
-              <div class="mission-route"><div class="route-node"><span class="planet earth" /><span>TERRE</span><small>LEO · 400 km</small></div><div class="route-line"><span class="route-ship">◆</span><span class="route-progress" /></div><div class="route-node destination"><span class="planet moon" /><span>LUNE</span><small>PÔLE SUD</small></div></div>
-              <div class="mission-name"><strong>Aster-01 · Prospection</strong><span>ROBOTIQUE / CLASSE A</span></div><div class="progress-meta"><span>TRANSIT VERS ORBITE LUNAIRE</span><span>68%</span></div><div class="progress-track"><span style="width: 68%" /></div><div class="mission-bottom"><span>ARRIVÉE ESTIMÉE</span><strong>2 j 14 h</strong><button class="icon-button" type="button" aria-label="Détails mission">↗</button></div>
-            </article>
-            <article class="panel activity-panel"><div class="panel-heading"><div><div class="panel-kicker">FLUX SYSTÈME</div><h2>Journal d’activité</h2></div><button class="panel-link" type="button" @click="activePage = 'Journal'">JOURNAL COMPLET <span>→</span></button></div><div class="event-list"><div v-for="event in events" :key="event.time + event.text" class="event-row"><span class="event-marker" :class="event.kind" /><span class="event-time">{{ event.time }}</span><span class="event-text">{{ event.text }}</span><span class="event-arrow">›</span></div></div></article>
-            <article class="panel research-panel"><div class="panel-heading"><div><div class="panel-kicker">DÉVELOPPEMENT</div><h2>Recherche en cours</h2></div><span class="research-symbol">⌬</span></div><div class="research-item"><div class="research-top"><strong>Cartographie spectrale</strong><span>72%</span></div><div class="progress-track"><span style="width: 72%" /></div><div class="research-meta"><span>EXPLORATION &amp; PROSPECTION</span><span>4 J RESTANTS</span></div></div><div class="research-item"><div class="research-top"><strong>Réseau de communication autonome</strong><span>31%</span></div><div class="progress-track muted-track"><span style="width: 31%" /></div><div class="research-meta"><span>SYSTÈMES NUMÉRIQUES</span><span>11 J RESTANTS</span></div></div></article>
-          </section>
-        </template>
-        <section v-else class="empty-panel"><div class="empty-mark">{{ navigation.find((item) => item.label === activePage)?.marker }}</div><div class="panel-kicker">MODULE EN PRÉPARATION</div><h2>{{ activePage }}</h2><p>Cette vue sera reliée aux règles de jeu et aux données du backend pendant la conception de l’alpha.</p><SsmButton @click="activePage = 'Vue générale'">← Revenir au tableau de bord</SsmButton></section>
-        <footer class="page-footer"><span>SSM · INTERFACE DE CONCEPTION</span><span>Les indicateurs affichés sont des données de démonstration.</span></footer>
+        <section class="empty-systems">
+          <article class="system-card"><span class="system-number">01</span><div class="panel-kicker">PROCHAINE ÉTAPE</div><h3>Marché des contrats</h3><p>Des contrats de transport et de prospection ouvriront les premières opérations.</p><span class="system-state">EN CONCEPTION</span></article>
+          <article class="system-card"><span class="system-number">02</span><div class="panel-kicker">PROCHAINE ÉTAPE</div><h3>Capacités de lancement</h3><p>La sélection des fournisseurs et le lancement des missions formeront la boucle initiale.</p><span class="system-state">EN CONCEPTION</span></article>
+          <article class="system-card"><span class="system-number">03</span><div class="panel-kicker">ANCRAGE SCIENTIFIQUE</div><h3>Données du système solaire</h3><p>Les cibles et contraintes de jeu s’appuieront sur des sources astronomiques documentées.</p><span class="system-state">EN PRÉPARATION</span></article>
+        </section>
+        <footer class="game-footer"><span>SSM · INTERFACE ALPHA</span><span>Identité, entreprise et partie chargées depuis l’API.</span></footer>
       </div>
     </main>
   </div>
